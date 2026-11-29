@@ -82,4 +82,8 @@ DEFAULT_LOG_SECTIONS = [
 # ──────────────────────────────────────────────────────────────
 # AI 모델 설정
 # ──────────────────────────────────────────────────────────────
-GEMINI_MODEL = "gemini-2.5-flash"  # 비용 효율이 좋은 Flash 계열
+# 구글 공식 지원 종료 일정(ai.google.dev/gemini-api/docs/deprecations, 2026-11-30 확인) 기준.
+# gemini-2.5-flash 는 2026-12-01 종료(자동 전환), 2.0·1.5 는 이미 종료.
+# 앞 모델이 혼잡·한도·없음이면 다음 모델로 자동으로 넘어갑니다.
+GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+GEMINI_MODEL = GEMINI_MODELS[0]  # 기본(안정판·종료 일정 없음·무료 티어 가능)

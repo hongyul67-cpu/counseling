@@ -177,7 +177,11 @@ const PRIVACY_WARNING = `
   </ul>`;
 const CRISIS_NOTICE = `⚠️ <b>위기 사례 안내</b> · 자해·자살·학대 등 위기가 의심되는 경우, AI 일지에 앞서 <b>기관 내 위기대응 절차와 슈퍼바이저 보고를 우선</b>하세요. 도움이 필요하면 청소년상담전화 <b>1388</b>(국번없이)로 연계할 수 있습니다.`;
 const AI_DISCLAIMER = `ℹ️ 아래 일지는 AI가 작성한 <b>초안</b>입니다. 반드시 상담사가 사실관계를 검토·수정한 뒤 공식 기록으로 사용하세요.`;
-const GEMINI_MODEL = "gemini-2.5-flash";
+/* 모델 — 구글 공식 지원 종료 일정(ai.google.dev/gemini-api/docs/deprecations, 2026-11-30 확인) 기준.
+   gemini-2.5-flash 는 2026-12-01 종료(자동 전환), 2.0·1.5 는 이미 종료.
+   앞 모델이 혼잡(503)·한도(429)·없음(404)·응답 없음이면 다음 모델로 자동으로 넘어갑니다. */
+const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
+const GEMINI_MODEL = GEMINI_MODELS[0];
 
 /* 개인용 버전에서는 아래에 키가 들어갑니다. 배포용은 빈 문자열. */
 const EMBEDDED_KEY = "";
@@ -259,23 +263,53 @@ ${memo}
 }
 
 /* ───────────── Gemini 호출 ───────────── */
-async function callGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.4 }
-  };
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+/* Gemini 3 이후 모델: temperature 는 무시되고(앞으로는 오류), 생각(thinking) 정도는 thinkingLevel 로 정함.
+   3.6 Flash·Flash-Lite 는 "minimal"(가장 빠름), 3.8 Flash·Gemini 4 는 "low" 가 가장 낮은 값. */
+function thinkingLevelFor(model) {
+  if (/gemini-(3\.8|4)|latest/i.test(model)) return "low";
+  if (/gemini-3/i.test(model)) return "minimal";
+  return "";
+}
+async function callGeminiOnce(apiKey, model, prompt) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const lvl = thinkingLevelFor(model);
+  const generationConfig = lvl ? { thinkingConfig: { thinkingLevel: lvl } } : { temperature: 0.4 };
+  const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    const err = new Error(e.name === "AbortError" ? "응답 시간 초과(60초)" : (e.message || "네트워크 오류"));
+    err.status = e.name === "AbortError" ? 504 : 0;
+    throw err;
+  } finally { clearTimeout(timer); }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try { const e = await res.json(); if (e.error && e.error.message) msg = e.error.message; } catch(_) {}
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
-  const data = await res.json();
+  return res.json();
+}
+async function callGemini(apiKey, prompt) {
+  let data, lastErr;
+  for (const model of GEMINI_MODELS) {
+    try { data = await callGeminiOnce(apiKey, model, prompt); break; }
+    catch (e) {
+      lastErr = e;
+      // 모델 쪽 문제(없음·혼잡·한도·시간초과)일 때만 다음 모델로. 키 오류(400/401/403) 등은 바로 알림.
+      if (![404, 429, 500, 503, 504].includes(e.status)) throw e;
+    }
+  }
+  if (!data) throw lastErr;
   const cand = data.candidates && data.candidates[0];
   if (!cand) {
     if (data.promptFeedback && data.promptFeedback.blockReason)
