@@ -22,6 +22,14 @@ if not exist ".venv\Scripts\python.exe" (
     echo  Setup complete!
 )
 
+REM --- Update: the Gemini package changed (google-generativeai -> google-genai, 2026-11) ---
+".venv\Scripts\python.exe" -c "import google.genai" >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo  [Update] Installing the new Gemini package. Internet required...
+    ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+)
+
 echo.
 echo  ============================================
 echo    Starting Counseling Log Tool...
